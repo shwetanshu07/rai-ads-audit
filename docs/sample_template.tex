@@ -1,0 +1,81 @@
+\documentclass[10pt,twocolumn]{article}
+
+% ---------- Packages (only what a typical report needs) ----------
+\usepackage{mathptmx}                       % Times-like font
+\usepackage[letterpaper,top=0.75in,bottom=0.75in,left=0.75in,right=0.75in,columnsep=0.3in]{geometry}
+\usepackage{amsmath,amssymb}                % math
+\usepackage{graphicx}                       % figures
+\usepackage{booktabs}                       % nicer tables
+\usepackage[numbers,sort&compress]{natbib}  % citations
+\usepackage[colorlinks=true,allcolors=blue]{hyperref}
+
+% ---------- Title block: project, course, then team ----------
+\title{\textbf{Project Name Here}\\[0.6em]
+       \normalsize Course Code: Course Name}
+\author{Member One (netid1) \quad Member Two (netid2)}
+\date{}
+
+\begin{document}
+
+\twocolumn[
+  \begin{@twocolumnfalse}
+    \maketitle
+  \end{@twocolumnfalse}
+]
+
+% ---------- Sections ----------
+\section{Background}
+Describe the task, the rules or constraints, and why the problem is hard.
+Cite related work with \citet{he2016resnet} or \citep{he2016resnet}.
+
+\paragraph{Main takeaways.}
+\begin{itemize}
+  \item First key finding, with a number.
+  \item Second key finding.
+  \item Third key finding.
+\end{itemize}
+
+\section{Method}
+Explain your approach. Inline math looks like $y = f_\theta(x)$, and
+display math looks like
+\begin{equation}
+  \mathcal{L}(\theta) = -\sum_{i=1}^{N} \log p_\theta(y_i \mid x_i).
+\end{equation}
+
+\section{Experiments}
+Table~\ref{tab:results} shows an example results table.
+
+\begin{table}[h]
+  \centering
+  \caption{Example results table.}
+  \label{tab:results}
+  \begin{tabular}{lcc}
+    \toprule
+    Model & Params & Accuracy \\
+    \midrule
+    Baseline & 4.7M & 0.863 \\
+    Ours     & 4.7M & 0.894 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+% Example figure (uncomment and replace with your image):
+% \begin{figure}[h]
+%   \centering
+%   \includegraphics[width=\columnwidth]{figure.png}
+%   \caption{Caption here.}
+%   \label{fig:example}
+% \end{figure}
+
+\section{Conclusion}
+Summarize what worked, what did not, and what you would do next.
+
+% ---------- References ----------
+\begin{thebibliography}{9}
+\bibitem[He et~al.(2016)]{he2016resnet}
+K.~He, X.~Zhang, S.~Ren, and J.~Sun.
+\newblock Deep residual learning for image recognition.
+\newblock In \emph{CVPR}, 2016.
+\end{thebibliography}
+
+\end{document}
