@@ -1,0 +1,44 @@
+% Pipeline of the audited ADS (Section 3). Build: cd docs/figures && latexmk -pdf fig_pipeline.tex
+\documentclass[border=1pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{mathptmx}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+
+\definecolor{leak}{HTML}{E34948}
+\definecolor{plain}{HTML}{2A78D6}
+
+\begin{document}
+\footnotesize
+\begin{tikzpicture}[
+    node distance=2.2mm,
+    box/.style={draw=plain!70, fill=plain!6, rounded corners=1.5pt, text width=61mm,
+                 inner sep=2.5pt, align=left},
+    labelled/.style={box, draw=leak, fill=leak!8, line width=0.6pt},
+    note/.style={text width=21mm, align=left, font=\scriptsize\itshape, text=black!65},
+    arr/.style={-{Stealth[length=1.6mm]}, black!55}]
+
+  \node[box] (raw) {\textbf{Person rows.} Train 9,557 people in 2,988 households; test 23,856 people.};
+  \node[box, below=of raw] (clean) {\textbf{Clean.} Map yes/no to 1/0. Fill tablets with 0, rent with 0 for paid-off
+    owners, and years behind in school with 0 outside ages 7--19; add missing-value flags; cap years behind at 5.};
+  \node[box, below=of clean] (hh) {\textbf{One row per household.} Head's row plus built features (wall, roof and
+    floor quality, warning and bonus counts, per-capita ratios, female head); members' features aggregated (min, max,
+    sum, count, std, range); drop one column of each pair with $|r|>0.95$.};
+  \node[box, below=of hh] (prep) {\textbf{Prepare.} Median imputation, min--max scaling; drop one column of
+    each pair with $|r|>0.95$: 222 features.};
+  \node[labelled, below=of prep] (rfe) {\textbf{Select features.} Recursive elimination with a random forest
+    (3-fold CV, macro F1): 88 features.};
+  \node[labelled, below=of rfe] (gbm) {\textbf{Train.} LightGBM (dart, balanced class weights), stratified 10-fold
+    CV; each fold stops at the round with the best macro F1 on its validation fold.};
+  \node[box, below=of gbm] (out) {\textbf{Predict.} Average the 10 fold models' class probabilities; the largest
+    gives the class (1--4). Households with no head get class 4.};
+
+  \foreach \a/\b in {raw/clean, clean/hh, hh/prep, prep/rfe, rfe/gbm, gbm/out}
+    \draw[arr] (\a) -- (\b);
+
+  \node[note, right=1.5mm of hh] {no labels; train and test together; households with no head drop out};
+  \node[note, right=1.5mm of prep] {no labels; all training households};
+  \node[note, right=1.5mm of rfe, text=leak] {labels of all training households, before CV};
+  \node[note, right=1.5mm of gbm, text=leak] {labels of the fold that is then scored};
+\end{tikzpicture}
+\end{document}
