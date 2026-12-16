@@ -14,8 +14,8 @@ P8b (welfare-weighted targeting) is not done here.
 | `results/p8_fairness_metrics.csv` | One row per group and poverty line (`poor_def` 2 = classes 1–2, 3 = classes 1–3). Base rate, selection rate, over-selection, exclusion error, inclusion error, share of selected that are not poor; each with 95% CI and gap against the rest with CI. |
 | `results/p8_variant_oof.csv` | OOF predictions of the five retrains (`variant`: `full, seed 11/12/13`, `gender-blind`, `size-blind`), same folds as P6. Also usable for P9 (seed stability). |
 | `results/p8_blind_comparison.csv` | Full vs blind models: point values, change with paired-bootstrap CI, and the range over four seeds of the full model. |
-| [`docs/figures/fig_p8_errors.pdf`](figures/fig_p8_errors.pdf) | Full width. Base rate and selection rate, exclusion error and inclusion error by group, with CIs. |
-| [`docs/figures/fig_p8_calibration.pdf`](figures/fig_p8_calibration.pdf) | Full width, short. Share truly poor against the poverty score, by score quintile, for head's sex, area and one-person households. Appendix candidate. |
+| [`docs/figures/fig_error_rates_by_group.pdf`](figures/fig_error_rates_by_group.pdf) | Full width. Base rate and selection rate, exclusion error and inclusion error by group, with CIs. |
+| [`docs/figures/fig_calibration_by_group.pdf`](figures/fig_calibration_by_group.pdf) | Full width, short. Share truly poor against the poverty score, by score quintile, for head's sex, area and one-person households. Appendix candidate. |
 
 Other changes to `audit.ipynb`:
 - `model_gbm_oof` has a new argument `model_seed` (default 10, the author's `random_state`), tagged `[AUDIT-OOF]`. P6's
@@ -233,7 +233,7 @@ The plan marks P8b "Cut first".
 
 ## 8. Draft text for Section 4b (adapt freely)
 
-Assumes the figure label `fig:p8err` and table label `tab:p8blind`. Two new references go into the bibliography
+Assumes the figure label `fig:error-rates-by-group` and table label `tab:p8blind`. Two new references go into the bibliography
 (below).
 
 ```latex
@@ -249,7 +249,7 @@ differ in how poor they are.
 
 Overall the model selects 27.4\% of households for a poverty rate of 22.3\%. It misses 37\% of poor households, and
 49\% of the households it selects are not poor. Most gaps between groups follow the base rates
-(Figure~\ref{fig:p8err}): groups with more poverty have lower exclusion error and higher inclusion error. Poor
+(Figure~\ref{fig:error-rates-by-group}): groups with more poverty have lower exclusion error and higher inclusion error. Poor
 households with a male head are missed more often than those with a female head (44\% against 29\%; the 95\% interval
 of the gap is 7 to 22 points), urban ones more often than rural ones (42\% against 29\%), and the rate rises from
 20\% for heads under 30 to 46\% for heads aged 60 or over. At the same predicted poverty score, female- and
@@ -287,10 +287,10 @@ Figure and table:
 ```latex
 \begin{figure*}[t]
   \centering
-  \includegraphics[width=\textwidth]{fig_p8_errors.pdf}
+  \includegraphics[width=\textwidth]{fig_error_rates_by_group.pdf}
   \caption{Poor (classes 1--2) and selected households, exclusion error and inclusion error by group
   (out-of-fold predictions, 95\% bootstrap intervals). Reference lines show the values for all households.}
-  \label{fig:p8err}
+  \label{fig:error-rates-by-group}
 \end{figure*}
 
 \begin{table}[t]
@@ -312,7 +312,7 @@ Figure and table:
 \end{table}
 ```
 
-The calibration figure (`fig_p8_calibration.pdf`) is an appendix candidate.
+The calibration figure (`fig_calibration_by_group.pdf`) is an appendix candidate.
 
 Bibliography entries (same style as the draft's):
 ```latex

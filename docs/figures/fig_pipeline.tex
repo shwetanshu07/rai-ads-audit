@@ -20,7 +20,7 @@
 
   \node[box] (raw) {\textbf{Person rows.} Train 9,557 people in 2,988 households; test 23,856 people.};
   \node[box, below=of raw] (clean) {\textbf{Clean.} Map yes/no to 1/0. Fill tablets with 0, rent with 0 for paid-off
-    owners, and years behind in school with 0 outside ages 7--19; add missing-value flags; cap years behind at 5.};
+    owners, and years behind in school with 0 outside ages 7--19; add missing-value indicators; cap years behind at 5.};
   \node[box, below=of clean] (hh) {\textbf{One row per household.} Head's row plus built features (wall, roof and
     floor quality, warning and bonus counts, per-capita ratios, female head); members' features aggregated (min, max,
     sum, count, std, range); drop one column of each pair with $|r|>0.95$.};
@@ -28,8 +28,8 @@
     each pair with $|r|>0.95$: 222 features.};
   \node[labelled, below=of prep] (rfe) {\textbf{Select features.} Recursive elimination with a random forest
     (3-fold CV, macro F1): 88 features.};
-  \node[labelled, below=of rfe] (gbm) {\textbf{Train.} LightGBM (dart, balanced class weights), stratified 10-fold
-    CV; each fold stops at the round with the best macro F1 on its validation fold.};
+  \node[labelled, below=of rfe] (gbm) {\textbf{Train.} LightGBM (DART, balanced class weights), stratified 10-fold
+    CV; each fold stops when macro F1 on its validation fold has not improved for 100 rounds.};
   \node[box, below=of gbm] (out) {\textbf{Predict.} Average the 10 fold models' class probabilities; the largest
     gives the class (1--4). Households with no head get class 4.};
 

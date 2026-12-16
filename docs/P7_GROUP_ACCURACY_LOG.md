@@ -11,9 +11,9 @@ P6 (`results/oof_predictions.csv`). Nothing is retrained.
 |---|---|
 | [`audit.ipynb`](../audit.ipynb), section "P7" | Self-contained: reads the OOF table, so it runs without the rest of the notebook (about 1 min). Saved with outputs. |
 | `results/p7_group_metrics.csv` | One row per group (plus "All households"). Every metric, its 95% CI, and its gap against all other households with CI. |
-| [`docs/figures/fig_p7_group_accuracy.pdf`](figures/fig_p7_group_accuracy.pdf) | Full width. Macro F1 and recall of classes 1 and 2 by group, with CIs. |
-| [`docs/figures/fig_p7_confusion.pdf`](figures/fig_p7_confusion.pdf) | Column width. Row-normalised confusion matrices for female/male heads and rural/urban. |
-| [`docs/figures/fig_p7_confusion_all.pdf`](figures/fig_p7_confusion_all.pdf) | Full width, for the appendix. Confusion matrices for all 25 groups. |
+| [`docs/figures/fig_accuracy_by_group.pdf`](figures/fig_accuracy_by_group.pdf) | Full width. Macro F1 and recall of classes 1 and 2 by group, with CIs. |
+| [`docs/figures/fig_confusion_by_group.pdf`](figures/fig_confusion_by_group.pdf) | Column width. Row-normalised confusion matrices for female/male heads and rural/urban. |
+| [`docs/figures/fig_confusion_all_groups.pdf`](figures/fig_confusion_all_groups.pdf) | Full width, for the appendix. Confusion matrices for all 25 groups. |
 
 ## 2. Method
 
@@ -135,7 +135,7 @@ Checked against the PDFs in `docs/`. The page numbers are PDF pages.
 
 ## 7. Draft text for Section 4a (adapt freely)
 
-Labels assume the final report keeps the draft's `sec:groups` and adds `fig:p7acc` / `fig:p7cm`. The P7b sentence
+Labels assume the final report keeps the draft's `sec:groups` and adds `fig:accuracy-by-group` / `fig:confusion-by-group`. The P7b sentence
 assumes we skip P7b (§4).
 
 ```latex
@@ -151,10 +151,10 @@ always predicting the group's most common class (0.16 to 0.21). By plain accurac
 25 groups (61.0\% against 65.7\% overall), because the balanced class weights trade accuracy on the large
 non-vulnerable class for recall on the poorer ones.
 
-The largest gaps are in the recall of extreme poverty (Figure~\ref{fig:p7acc}). It is 54\% for female-headed households
+The largest gaps are in the recall of extreme poverty (Figure~\ref{fig:accuracy-by-group}). It is 54\% for female-headed households
 and 24\% for male-headed ones (a gap of 30 points, 95\% CI 17 to 43), and it falls from 81\% for heads under 30 to
 19\% for heads aged 60 or over. One in five extremely poor male-headed households is placed in the non-vulnerable
-class, against one in ten female-headed ones (Figure~\ref{fig:p7cm}). One-person households have the lowest recall of
+class, against one in ten female-headed ones (Figure~\ref{fig:confusion-by-group}). One-person households have the lowest recall of
 moderate poverty (22\%), and 30\% of their extremely poor households are placed in the non-vulnerable class,
 more than in any other group. Macro F1 shows the same gap for the head's sex (0.469 against 0.406, CI of the gap 0.020 to
 0.105) but differs little by age, area or household size.
@@ -182,16 +182,16 @@ Figures:
 ```latex
 \begin{figure*}[t]
   \centering
-  \includegraphics[width=\textwidth]{fig_p7_group_accuracy.pdf}
+  \includegraphics[width=\textwidth]{fig_accuracy_by_group.pdf}
   \caption{Macro F1 and recall of the two poorest classes by group (out-of-fold predictions, 95\% bootstrap
   intervals). The dashed line is the value for all households.}
-  \label{fig:p7acc}
+  \label{fig:accuracy-by-group}
 \end{figure*}
 
 \begin{figure}[t]
   \centering
-  \includegraphics[width=\columnwidth]{fig_p7_confusion.pdf}
+  \includegraphics[width=\columnwidth]{fig_confusion_by_group.pdf}
   \caption{Where each class's households end up (row percentages), by head's sex and by area.}
-  \label{fig:p7cm}
+  \label{fig:confusion-by-group}
 \end{figure}
 ```

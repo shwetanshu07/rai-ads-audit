@@ -1,0 +1,827 @@
+\documentclass[10pt,twocolumn]{article}
+
+% ---------- Packages ----------
+\usepackage[T1]{fontenc}
+\usepackage{mathptmx}                       % Times-like font
+\DeclareSymbolFont{symbols}{OMS}{cmsy}{m}{n}  % avoids the rsfs10 font, which is missing in some installs
+\usepackage[letterpaper,top=0.75in,bottom=0.75in,left=0.75in,right=0.75in,columnsep=0.3in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage[font=small,skip=4pt]{caption}
+\usepackage{titlesec}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,allcolors=blue]{hyperref}
+
+\setlist{nosep,leftmargin=1.5em}
+\titlespacing*{\section}{0pt}{1.6ex plus .4ex}{0.8ex}
+\titlespacing*{\subsection}{0pt}{1.2ex plus .3ex}{0.5ex}
+\setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\dbltextfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\floatsep}{8pt plus 2pt minus 2pt}
+\setlength{\dblfloatsep}{8pt plus 2pt minus 2pt}
+\newcommand{\var}[1]{\texttt{#1}}           % dataset column names
+\graphicspath{{figures/}}
+
+% ---------- Title block ----------
+\title{\vspace{-3em}\textbf{Fairness Audit of Poverty Level Prediction for Costa Rican Households}\\[0.6em]
+       \normalsize CS-GY 6973: Responsible AI}
+\author{Michael Blanchette (mdb9910) \quad Shwetanshu Raj (sr8250)}
+\date{}
+
+\begin{document}
+
+\twocolumn[
+  \begin{@twocolumnfalse}
+    \maketitle
+  \end{@twocolumnfalse}
+]
+
+% =====================================================================
+\section{Background}
+% Text copied from docs/background.txt without changes, except the two
+% bold headings, list formatting, and the second Dietrich citation ([3] -> [2]).
+
+The Inter-American Development Bank (IDB) hosted the Kaggle competition Costa Rican Household Poverty Level Prediction~\cite{kaggle2018} to improve the Proxy Means Test (PMT), a targeting method used across Latin America to decide which households qualify for social assistance. The poorest families typically cannot provide the income and expense records required to establish their eligibility. Instead, the PMT estimates a household's level of need using observable characteristics such as housing materials, household assets, education and household composition. According to the IDB, predictive accuracy remains a problem as the region's population grows and poverty declines. The IDB hoped that methods beyond traditional econometrics could improve the accuracy of the PMT.
+
+\medskip
+\noindent\textbf{Stated goals:}
+\begin{enumerate}
+  \item Identify which households most need social welfare assistance
+  \item Improve the PMT's predictive accuracy
+  \item Produce a method that ``could be implemented in other countries around the world''
+\end{enumerate}
+
+\medskip
+Participants classify each household into one of four ordered poverty levels: extreme poverty, moderate poverty, vulnerable and non-vulnerable. Submissions are evaluated using macro F1 on household heads only. We audit Will Koehrsen's solution, ``A Complete Introduction and Walkthrough''~\cite{koehrsen2018}, which reached a private leaderboard score of 0.42736. His pipeline first cleans the survey data and aggregates individual records into household-level records. It then removes highly correlated features and applies recursive feature elimination. Finally, it trains a LightGBM classifier with balanced class weights using stratified cross-validation.
+
+\medskip
+\noindent\textbf{Trade-offs between goals:}
+\begin{enumerate}
+  \item Macro F1, the competition's evaluation metric, gives equal weight to all four classes and does not distinguish errors by their social consequences. For example, classifying an extremely poor household as vulnerable can cause more harm than confusing two adjacent, less poor classes. The solution's author himself questions the choice of macro F1 for such an imbalanced problem. Dietrich et al.~\cite{dietrich2024} showed that two models with almost identical accuracy can cause very different welfare losses depending on which households they misclassify.
+  \item Reducing false negatives (exclusion errors, where poor households are classified as non-poor) can increase false positives (inclusion errors, where non-poor households are classified as poor) and vice versa. Macro F1 does not explicitly assign different social costs to these errors. The competition therefore does not specify which type of error should be prioritised.
+  \item Maximising a single overall score does not guarantee equal performance across groups. Goodman et al.~\cite{goodman2025} find that poverty models perform worse for female-headed households mainly because these households are underrepresented in the training data. Dietrich et al.~\cite{dietrich2024} find that smaller households are more likely to be incorrectly classified as non-poor.
+\end{enumerate}
+
+\medskip
+Since the ADS is intended to help determine which households receive aid, its errors can directly affect families. Our audit therefore examines more than the overall score. We look at the types of errors, the groups affected by them and how well the model's decisions can be explained.
+
+% =====================================================================
+\section{Input and output profiling}
+
+This section summarises our profiling notebook (\var{input\_output\_profiling.ipynb}).
+
+\subsection{Data}
+
+The ADS uses the competition files \var{train.csv} and \var{test.csv}~\cite{kaggle2018}, a sample of Costa Rican households provided by the IDB. The competition does not explain how the households were chosen or when they were surveyed. Each row represents one person. The training set contains 9,557 people across 2,988 households while the test set contains 23,856 people across 7,352 households. A typical household has 3 members and the largest has 13. Only the household head's label is used for evaluation. Therefore, the ADS operates at the household level and requires a household head. The training set contains 2,973 such households.
+
+The distribution of poverty classes is highly imbalanced. Of the 2,973 labelled households, 222 (7.5\%) are in extreme poverty, 442 (14.9\%) in moderate poverty, 355 (11.9\%) are vulnerable and 1,954 (65.7\%) are non-vulnerable. The two poorest classes are the most likely targets of an aid programme but together they account for only 22.3\% of households. The training data contains just 222 households in extreme poverty, the group with the greatest need for assistance.
+
+\subsection{Feature types}
+
+The data has 143 columns. 130 are stored as integers, 8 as decimals and 5 as text. Two of the text columns are identifiers. The other three columns (\var{dependency}, \var{edjefe} and \var{edjefa}) contain both numeric values and the strings ``yes'' and ``no''. The codebook defines ``yes'' as 1 and ``no'' as 0 for \var{edjefe} and \var{edjefa} but does not specify this mapping for \var{dependency}. The author applies the same mapping to all three columns and our checks in Section~\ref{sec:quality} confirm it.
+
+Most columns are binary indicators. We organised the columns into 20 families, including wall material, household assets and education. Based on the author's variable lists, 95 columns describe households and 36 describe individuals. Another 9 contain squared values of existing features and the remaining 3 are identifiers or the target label. Household-level values are repeated in the records of all household members. To avoid giving larger households more weight in our profiling, we use one row per household: the household head's record. Appendix~\ref{app:profile} gives the type, family and missing rate of every column.
+
+\subsection{Missing values}
+
+Only four columns have missing values (not counting the square of \var{meaneduc}).
+\begin{itemize}
+  \item The number of tablets (\var{v18q1}) is missing for 2,318 training households. None of these households owns a tablet so the missing values represent zero tablets.
+  \item \var{v2a1} (monthly rent) is missing for 72.5\% of households. It is missing for every owner who has paid off the home, every household in precarious housing and every household in assigned or borrowed housing. It is reported for every renter and every household paying installments. For households that fully own their home, a missing rent value represents zero rent. For the other 300 households, the actual housing cost is unknown.
+  \item \var{rez\_esc} (years behind in school) contains values only for people aged 7 to 17. For people outside this age range, the question was not asked. These missing values therefore indicate that the question was not applicable rather than that the answer was unknown.
+  \item \var{meaneduc} is missing for only 5 training rows in 3 households.
+\end{itemize}
+
+Figure~\ref{fig:missing} (Appendix~\ref{app:profile}) shows that missing values are linked to poverty. Poorer households have missing rent and tablet values more often, reflecting differences in rental status and tablet ownership. This gap remains even after excluding households that fully own their homes. The remaining 300 households with unknown housing costs are more often in the poorer classes. Chi-square tests confirm the differences for rent, tablets and \var{rez\_esc} ($p < 10^{-5}$). Missing rent and tablet values can themselves provide information about a household's poverty level. The author fills missing \var{v18q1} values with 0 and adds missing-value indicators for rent and \var{rez\_esc}. The rent indicator enters feature selection but is not among the 88 features kept in our reproduction. The \var{rez\_esc} indicator is dropped before the household table is built. In contrast to rent and tablets, \var{rez\_esc} is missing more often in the less poor classes.
+
+\subsection{Value distributions}
+
+Figure~\ref{fig:assets} (Appendix~\ref{app:profile}) shows how common each asset is in each class. Televisions, computers, tablets and ceilings are more common in less poor households. The largest difference is between the vulnerable and non-vulnerable classes. For example, 29.4\% of non-vulnerable households own a tablet, compared with 6.6\% to 10.1\% in the three poorer classes. Refrigerators, mobile phones, toilets and indoor water are present in 87.8\% to 99.7\% of households across all classes. These features therefore provide limited information for distinguishing poverty levels on their own.
+
+Figure~\ref{fig:densities} shows the four main continuous features. Among households that report rent, those in extreme poverty generally pay lower amounts, with a peak around 50 thousand. Rents among non-vulnerable households vary more widely and reach approximately 700 thousand. Mean adult education peaks at around six years in the three poorer classes and their distributions overlap substantially. Non-vulnerable households generally have higher levels of adult education, with values concentrated around 9 to 15 years. Non-vulnerable homes usually have about one person per room while poorer homes more often have 2 to 4. The dependency rate is mostly below 0.5 in non-vulnerable households and around 1 in poorer ones. Like asset ownership, these features distinguish non-vulnerable households from the other classes relatively well. However, they are less effective at distinguishing the three poorer classes, which are particularly important when determining eligibility for aid.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.9\columnwidth]{fig_densities_by_target.pdf}
+  \caption{Distribution of four continuous household features in each poverty class (household heads in the training set). The rent axis is cut at the 99th percentile.}
+  \label{fig:densities}
+\end{figure}
+
+\subsection{Correlations}
+
+We first repeated the author's analysis of highly correlated feature pairs ($|r| > 0.95$). The urban (\var{area1}) and rural (\var{area2}) indicators are exact complements. The columns \var{tamhog}, \var{hhsize} and \var{hogar\_total} contain identical values while \var{r4t3} is almost identical ($r = 0.998$). \var{public} and \var{coopele} (electricity source) are near opposites ($r = -0.968$) and \var{female} is simply 1 minus \var{male}. All nine squared columns contain the squared values of their corresponding original features and \var{agesq} duplicates \var{SQBage}. They contain no additional information beyond the original features.
+
+We then measured the association between each raw feature and the target label. Since the poverty classes are ordered, we used Spearman correlation. To account for the 98 tests, we applied a Bonferroni significance threshold of $p < 5.1 \times 10^{-4}$. Of the 98 features, 66 had statistically significant correlations with poverty level. Figure~\ref{fig:spearman} shows the 20 strongest correlations. Lower poverty is associated with higher mean adult education (\var{meaneduc}, 0.38), more schooling of the household head (0.36) and higher rent (0.35, although only 817 households report rent). Having a ceiling and walls and floors in good condition is also associated with lower poverty. In contrast, households with more dependents (\var{dependency}, $-0.28$) and more children (\var{hogar\_nin}, $-0.24$) tend to be poorer. No individual feature has an absolute correlation greater than 0.38. This suggests that the model needs to combine information from multiple features to predict poverty level. Several of the top features are also strongly correlated with each other. For example, \var{meaneduc} and the household head's schooling have a correlation of 0.81 while \var{hogar\_nin} and \var{r4t1} (people under 12) have a correlation of 0.75. The 20 most correlated features therefore contain overlapping information.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.9\columnwidth]{fig_top_spearman.pdf}
+  \caption{The 20 raw features most correlated with poverty level (household heads in the training set). Blue features go with less poverty and red ones with more.}
+  \label{fig:spearman}
+\end{figure}
+
+\subsection{Data quality}
+\label{sec:quality}
+
+The data contains one record per person although the label and most features describe the household. We checked whether household-level values are consistent across members and whether derived features follow their documented formulas.
+\begin{itemize}
+  \item \textbf{Labels are not always consistent.} In 85 training households (2.84\%), at least one member has a different label from the household head. In 83 of these households, the labels differ by one class. Of these 85 households, 89.4\% have a head in one of the three poorer classes, compared with 34.3\% of all households. The ADS assigns the head's label to every member but these inconsistencies disproportionately affect households that may need assistance. Dietrich et al.~\cite{dietrich2024} identify inconsistent responses within households as a source of label bias.
+  \item \textbf{\var{meaneduc} does not follow its definition.} The documented definition is the average years of schooling of adults aged 18 or older but this calculation matches only 84.5\% of rows. In 99.8\% of rows, the value instead matches the sum of schooling years of members aged 18 or older divided by \var{hogar\_adul}. This suggests that 18-year-olds are included in the numerator but excluded from the denominator. As a result, some values reach 37 years and 76 training rows exceed the maximum schooling value of 21 years. Values are also missing when \var{hogar\_adul} is 0. It is also the feature most correlated with the label.
+  \item \textbf{\var{dependency} uses an undocumented value when the denominator is zero.} For rows where the formula is defined, the values match the documented formula and the strings ``yes'' and ``no'' correspond to 1 and 0. However, in the 369 rows with no household member aged 19 to 64, the value is set to 8. This special case is not explained in the documentation.
+  \item \textbf{Household-size columns are redundant or inconsistent.} The columns \var{hhsize}, \var{tamhog} and \var{hogar\_total} are identical. In 112 households, \var{tamviv} exceeds \var{hhsize} and in 22 households, \var{r4t3} exceeds \var{hhsize}. Additionally, 27 households have fewer individual records in the dataset than their reported household size. Features aggregated from these individual records may therefore be incomplete.
+  \item \textbf{\var{edjefe} and \var{edjefa} reveal the head's sex.} Their values are consistent with the household head's schooling and sex in every household. The string ``yes'' always represents one year of schooling, confirming the author's mapping. Since \var{edjefa} records the head's schooling only when the head is female, the two features together can act as a gender proxy (Section~\ref{sec:groups}).
+  \item \textbf{Some households have no head.} 15 training households (14 of them vulnerable) and 18 test households have no head. The author excludes households without a head from training and assigns them class 4 by default in the test set (Section~\ref{sec:output}).
+\end{itemize}
+The remaining checks found no major consistency issues. All 95 household-level columns have consistent values within each household so the head's record can represent the household-level features. Only a few rows have no active category in a one-hot feature group: 66 for roof material, 15 for electricity source and 3 for education level. The column \var{elimbasu5} is 0 for all rows. We also found 14 duplicate records in the training set and 68 in the test set. None belongs to a household head and they may represent twins or other members with identical recorded characteristics so we retained them.
+
+\subsection{Sensitive groups and proxies}
+\label{sec:groups}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.9\textwidth]{fig_groups_by_target.pdf}
+  \caption{Poverty class mix inside each group (labelled households in the training set). Numbers in the bars are percentages and group sizes are in brackets.}
+  \label{fig:groups}
+\end{figure*}
+
+We will later compare the model's errors across groups. These are the head's sex and age, urban or rural area, region, household size and disability. About 39\% of labelled households have a female head and 28\% are rural. Most households (59\%) live in the Central region while each other region has only 7\% to 9\%. 16\% have a disabled member. Large households are rare, with only 87 having 7 or more members. Some groups contain very few households in extreme poverty. For example, only 13 households with 7 or more members are in this class. Estimates for these groups are therefore more uncertain.
+
+Figure~\ref{fig:groups} shows differences in poverty rates across groups. The two poorest classes account for 26.9\% of female-headed households, compared with 19.4\% of male-headed households. The corresponding rates are 27.0\% in rural areas and 20.5\% in urban areas. Among households with a disabled member, the rate is 33.1\%, compared with 20.3\% among those without a disabled member. The Central region has the lowest poverty rate (16.9\%). Among household-size groups, households with 7 or more members have the highest rate (35.6\%). Households headed by someone under 30 have the highest extreme-poverty rate among the age groups (13.9\%). Female-headed rural households are the poorest group when we combine sex and area, with 34.5\% in the two poorest classes. A chi-square test is significant for every attribute ($p < 10^{-5}$). These differences in poverty rates are important for the fairness analysis. With unequal poverty rates, an informative model generally cannot maintain equal selection rates and equal false-positive and false-negative rates across groups at the same time. We therefore need to choose fairness metrics that reflect the goals of the aid programme.
+
+We also checked whether asset ownership and housing characteristics differ by the household head's sex since these features could act as gender proxies. This check uses the training and test sets together. After applying a Bonferroni correction, only 7 of the 31 features showed significant differences between male- and female-headed households. The largest difference was 3.4 percentage points, for tablet ownership (19.8\% for female-headed and 23.3\% for male-headed households). Average adult education was slightly higher in female-headed households (9.24 years compared with 8.97 years). These results suggest that individual asset features are relatively weak gender proxies. The \var{edjefe} and \var{edjefa} pair provides a stronger proxy: a non-zero \var{edjefa} identifies a female household head even when sex is not included directly.
+
+
+\subsection{Output}
+\label{sec:output}
+
+The ADS outputs one class label from 1 to 4 for each household. LightGBM predicts a probability for each of the four classes. The author averages these probabilities across the cross-validation models and assigns the class with the highest average probability. The author also records the highest predicted probability as a confidence score although it is not included in the competition submission. Section~\ref{sec:fairness} examines whether the predicted poverty probabilities are calibrated. All members of a household receive the same predicted label but only household heads are evaluated. Although the four poverty classes are ordered, the model treats them as separate categories without using their order. Macro F1 does not explicitly account for the severity of an error. For example, it does not assign a higher social cost to classifying an extremely poor household as non-vulnerable rather than moderately poor. The model uses balanced class weights, which favour predictions of the underrepresented, poorer classes. Households without a head are not evaluated by the model and are automatically assigned class 4 (non-vulnerable). In the test set this affects 18 households and 26 people. In the training set, 14 of the 15 households without a head belonged to the vulnerable class. If the predicted non-vulnerable class were treated as ineligible in a real aid programme, this default would exclude these households without assessing their circumstances.
+
+% =====================================================================
+\section{Implementation and validation}
+\label{sec:implementation}
+
+We audit the author's \var{model\_gbm}, a LightGBM classifier trained on selected features. It has the best cross-validation score of all the models in our reproduction of the notebook~\cite{koehrsen2018}. Figure~\ref{fig:pipeline} shows the full pipeline.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.9\columnwidth]{fig_pipeline.pdf}
+  \caption{Pipeline of the ADS. The steps in red use the labels of households that are later used for validation.}
+  \label{fig:pipeline}
+\end{figure}
+
+\subsection{Data cleaning and pre-processing}
+
+The author first maps ``yes'' and ``no'' to 1 and 0 in the three mixed columns. Missing tablet counts become 0 and missing rent becomes 0 for owners who have paid off their home. For people younger than 7 or older than 19, missing values for years behind in school are replaced with 0. The values of this feature are capped at 5. Missing-value indicators identify rent and schooling values that remain missing after these steps. The nine squared columns are dropped.
+
+The original dataset contains one row per person while the model requires one record per household. The author constructs these household-level records in two steps.
+\begin{itemize}
+  \item \textbf{Household-level features} are taken from the head's record. The author also creates new features, including quality scores for the walls, roof and floor, the number of missing basic amenities (\var{warning}), the number of assets (\var{bonus}) and per-person values for phones, rooms and rent.
+  \item \textbf{Individual features} such as age and schooling are aggregated across household members using the minimum, maximum, sum, count, standard deviation and range.
+\end{itemize}
+When two aggregated individual features have a correlation above 0.95, one of them is removed. This eliminates 111 columns. Combining the household-level and aggregated individual features produces 2,973 labelled household records with 226 features. The remaining missing values are filled using median imputation and all features are scaled to the range 0--1. A second correlation filter reduces the number of features to 222.
+
+Since the household-level table is built from the heads' records, households without a head are excluded at this stage. The 15 such households in the training set are not used for training and the 18 in the test set receive class 4 by default (Section~\ref{sec:output}).
+
+\subsection{How the system works}
+
+The author uses recursive feature elimination with cross-validation (RFECV) and a random forest to select the final features. The method removes the least important feature at each step and selects the subset with the highest macro F1 in 3-fold cross-validation. Our reproduction retains 88 of the 222 features, compared with 63 in the original run. Macro F1 remains similar across a wide range of feature counts so small variations can change the number of selected features.
+
+The classifier uses LightGBM, which builds decision trees sequentially. Balanced class weights give greater importance to errors involving the underrepresented poverty classes during training. The model also uses DART boosting, which temporarily drops some existing trees when adding a new tree and adjusts their weights. The model is trained with stratified 10-fold cross-validation. In each fold, training stops when validation macro F1 has not improved for 100 rounds. The ten models then predict class probabilities for the test households. For each household, the class with the highest average probability is selected as the final prediction. The author also tuned the parameters but the tuned values are not used in this model.
+
+\subsection{Validation}
+\label{sec:validation}
+
+The author validates the model with the mean macro F1 over the ten folds. The mean macro F1 is 0.450 in the original run and 0.453 in our reproduction. The author also evaluates a tuned model on a random split of 1,000 households, which scores 0.412 in our reproduction. However, these households had already been used for feature selection and hyperparameter tuning so this is not an independent evaluation.
+
+We investigated whether the reported score of 0.453 is a reliable estimate of performance on unseen households. Both feature selection and early stopping use labels from the validation households. To examine the impact of this, we retrained the model while restricting these steps to the training folds. Table~\ref{tab:validation} shows the results on the same ten folds.
+
+\begin{table}[t]
+  \centering
+  \small
+  \caption{Macro F1 of the audited model when the features and the number of rounds are chosen with or without the validation households (mean of the same ten folds). The second row is the author's setup and SE is the standard error of the difference from it.}
+  \label{tab:validation}
+  \vspace{4pt}
+  \setlength{\tabcolsep}{3.5pt}
+  \begin{tabular}{@{}llrr@{}}
+    \hline
+    Features from & Rounds from & F1 & Diff. (SE) \\ \hline
+    \multicolumn{2}{@{}l}{Score from the author's method} & 0.453 & \\ \hline
+    all households & validation fold & 0.440 & \\
+    training folds & validation fold & 0.439 & $-0.001$ (0.006) \\
+    all households & 5 inner folds & \textbf{0.423} & $-0.018$ (0.005) \\
+    all households & 10\% inner split & 0.409 & $-0.031$ (0.006) \\
+    training folds & 10\% inner split & 0.406 & $-0.034$ (0.008) \\ \hline
+  \end{tabular}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{The reported score differs from the final models' score.} The reported macro F1 is the highest value reached during training. Training continues for another 100 rounds, during which DART adjusts the weights of earlier trees. The final fold models achieve a mean macro F1 of 0.440. When we retrain each fold to its best round, we reproduce the reported scores for all ten folds (Appendix~\ref{app:folds}).
+  \item \textbf{Selecting the stopping round using the validation fold inflates the score.} The same households are used to choose the number of training rounds and evaluate the model. When the number of rounds is selected using inner folds of the training data, macro F1 decreases to 0.423. Using a single 10\% inner split gives an even lower score but this split contains only about 270 households and is subject to greater sampling variability.
+  \item \textbf{Feature selection has little effect on the score.} Selecting features separately within each training fold changes mean macro F1 by only 0.001. However, the number of selected features varies considerably across folds, ranging from 29 to 217.
+\end{itemize}
+
+These results suggest that a more realistic estimate of macro F1 is approximately 0.42 rather than 0.45. This is close to the author's private leaderboard score of 0.427, which was obtained on households not used during training.
+
+\medskip
+\noindent\textbf{Does the ADS meet its stated goals?} The validation only partly answers this.
+\begin{enumerate}
+  \item \textbf{Finding the households most in need.} The model achieves roughly twice the macro F1 of a baseline that always predicts the majority class (0.20). However, it fails to identify 37\% of households in the two poorest classes as poor and classifies 14\% of extremely poor households as non-vulnerable. The author does not report these errors.
+  \item \textbf{Improving on the PMT.} The author compares the model with other models in the notebook but not with the existing PMT. We therefore cannot determine whether the model improves on the PMT.
+  \item \textbf{Use in other countries.} The model is trained and tested only on Costa Rican data so this goal is not tested.
+\end{enumerate}
+
+Since the test labels are not publicly available, the remaining analysis uses out-of-fold predictions from the final cross-validation models. Each labelled household is evaluated using the model whose training folds did not include that household. These models still use the author's feature selection and early stopping.
+
+% =====================================================================
+\section{Outcomes}
+\label{sec:outcomes}
+
+We compare predictions across the groups defined in Section~\ref{sec:groups}: household head's sex and age, urban or rural area, region, household size and disability status. We also examine groups defined by the combination of the head's sex and area. In total, we analyse 25 groups, the smallest of which contains 87 households. We report 95\% bootstrap confidence intervals based on 2,000 resamples. For each group, we also examine the difference between its result and that of all remaining households. Since each analysis involves approximately 100 comparisons, around five could appear significant by chance at the 5\% significance level if there were no real differences. We therefore interpret borderline results with caution.
+
+\subsection{Accuracy across groups}
+\label{sec:accuracy}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.85\textwidth]{fig_accuracy_by_group.pdf}
+  \caption{Macro F1 and recall of the two poorest classes in each group with 95\% intervals. The dashed lines show the values for all households.}
+  \label{fig:accuracy}
+\end{figure*}
+
+\noindent\textbf{Choice of metrics -}
+\begin{itemize}
+  \item \textbf{Macro F1} is the goal of the competition so it shows whether the ADS meets that goal in every group.
+  \item \textbf{Recall of the two poorest classes} as it is important for an aid programme as misclassifying a poor household into a less poor class could make it ineligible for assistance.
+  \item \textbf{Accuracy} is easy to interpret but it can be misleading because 65.7\% of households belong to the same class. We therefore compare it with a baseline that always predicts the majority class.
+  \item \textbf{Signed error} is calculated by subtracting the true class from the predicted class. Its mean indicates whether the model tends to place a group in less poor or poorer classes than the true ones. Its standard deviation measures the variability of these errors. We weight the true classes the same way in every group so that the class mix does not affect it. Goodman et al.~\cite{goodman2025} report greater prediction variability for female-headed households and this metric allows us to investigate the same issue.
+\end{itemize}
+
+\medskip
+\noindent\textbf{Results.} The model achieves an overall macro F1 of 0.440, compared with 0.198 for the baseline. However, its accuracy is 61.0\%, below the baseline accuracy of 65.7\%, and it performs worse than the baseline on accuracy in 24 of the 25 groups. This reflects the trade-off due to balanced class weights: the model sacrifices some accuracy on the majority non-vulnerable class to identify more poor households. Recall is 74\% for the non-vulnerable class but only 40\% for extreme poverty, 39\% for moderate poverty and 31\% for the vulnerable class. Figure~\ref{fig:accuracy} shows large differences between groups and Figure~\ref{fig:confusion} in the appendix shows the confusion matrices by sex and area.
+\begin{itemize}
+  \item \textbf{Head's sex.} The model correctly identifies 54\% of extremely poor female-headed households as being in extreme poverty, compared with 24\% of extremely poor male-headed households. Macro F1 is also higher for female-headed households (0.469 compared with 0.406).
+  \item \textbf{Head's age.} Recall of extreme poverty falls from 81\% for heads under 30 to 19\% for heads aged 60 or over.
+  \item \textbf{Household size.} One-person households have low recall for both extreme (20\%) and moderate poverty (22\%).
+  \item \textbf{Region.} Pacifico Central has the lowest macro F1 (0.368). However, the confidence interval for its difference from the other households is close to zero so the evidence for a regional difference is less conclusive.
+  \item \textbf{Area.} Macro F1 is similar in rural and urban areas (0.426 and 0.442) but the direction of the errors differs. The model tends to classify rural households as poorer than they are, with a mean signed error of $-0.45$. The mean signed error for urban households is closer to zero at $-0.06$.
+\end{itemize}
+Goodman et al.~\cite{goodman2025} find that poverty prediction models perform worse for female-headed households because these households are underrepresented in the data. Our results show the opposite pattern. Although female-headed households account for only 39\% of the dataset, the model performs better on this group. The signed errors have the same standard deviation (1.01) for male- and female-headed households, indicating similar error variability. However, the mean signed error for female-headed households is 0.14 class levels lower than for male-headed households, indicating a greater tendency towards poorer predicted classes.
+
+\subsection{Fairness}
+\label{sec:fairness}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.85\textwidth]{fig_error_rates_by_group.pdf}
+  \caption{Share of poor and selected households, exclusion error and inclusion error in each group with 95\% intervals (poor = classes 1 and 2). The vertical lines show the values for all households.}
+  \label{fig:errors}
+\end{figure*}
+
+\noindent Eligibility for aid is a binary decision. For our main analysis, we define households in classes 1 and 2 as poor and consider a household \emph{selected} if the model predicts either class. Since the competition does not specify eligibility criteria, we repeat the analysis with class 3 also included in the eligible group.
+\begin{itemize}
+  \item \textbf{Exclusion error (false negative rate)} is the proportion of poor households that the model does not select. We treat it as the primary fairness metric because these errors can prevent poor families from receiving aid.
+  \item \textbf{Inclusion error (false positive rate)} and the \textbf{proportion of selected households that are not poor} (1 $-$ precision) are relevant to the government and taxpayers because they reflect how aid may be allocated to households outside the intended target group.
+  \item \textbf{Selection rate} is used to assess demographic parity. Since poverty rates and the need for aid differ across groups, equal selection rates may not be appropriate in this context. We therefore compare each group's selection rate with its actual poverty rate.
+  \item \textbf{Calibration} matters if a programme ranks households by the poverty score, which is the sum of the probabilities of classes 1 and 2.
+\end{itemize}
+When poverty rates differ across groups, an imperfect classifier generally cannot achieve equal precision and equal false-positive and false-negative rates at the same time~\cite{chouldechova2017}. We therefore interpret differences in fairness metrics alongside the poverty rates of the groups.
+
+\begin{table}[t]
+  \centering
+  \small
+  \caption{Fairness metrics for each attribute (poor = classes 1 and 2). Differences are between the groups with the highest and lowest value, in percentage points. Ratio is the lowest selection rate divided by the highest.}
+  \label{tab:fairness}
+  \vspace{4pt}
+  \setlength{\tabcolsep}{3.2pt}
+  \begin{tabular}{@{}lrrrrrr@{}}
+    \hline
+    & Poverty & \multicolumn{2}{c}{Selection rate} & Excl. & Incl. & Prec. \\
+    Attribute & diff. & diff. & ratio & diff. & diff. & diff. \\ \hline
+    Head's sex & 7.5 & 9.6 & 0.71 & 14.5 & 3.7 & 11.1 \\
+    Head's age & 8.7 & 15.9 & 0.59 & 26.4 & 8.3 & 9.0 \\
+    Urban / rural & 6.5 & 17.7 & 0.56 & 13.0 & 15.5 & 5.5 \\
+    Region & 16.3 & 24.9 & 0.43 & 22.3 & 21.0 & 9.6 \\
+    Household size & 17.8 & 24.8 & 0.40 & 29.4 & 14.8 & 15.8 \\
+    Disabled member & 12.8 & 11.1 & 0.70 & 1.7 & 6.9 & 8.4 \\
+    Sex and area & 17.1 & 31.4 & 0.36 & 30.9 & 21.4 & 14.6 \\ \hline
+  \end{tabular}
+\end{table}
+
+\medskip
+\noindent\textbf{Results.} The model selects 27.4\% of households while 22.3\% of households are actually poor. It fails to select 37\% of poor households. Additionally, 49\% of selected households are not poor. Table~\ref{tab:fairness} and Figure~\ref{fig:errors} show the differences between groups and Table~\ref{tab:fairall} in the appendix gives the values of every group.
+
+Most observed differences in error rates follow the differences in poverty rates. In groups with higher poverty rates, the model has lower exclusion errors and higher inclusion errors. It misses 44\% of poor households with a male head and 29\% of those with a female head. The exclusion error is 42\% in urban and 29\% in rural areas. It rises from 20\% for heads under 30 to 46\% for heads aged 60 or over. Central is the least poor region and has the highest exclusion error (46\%) and the lowest inclusion error (12\%). The differences are larger when we examine the household head's sex and area together. The exclusion error is 19\% for female-headed rural households, compared with 50\% for male-headed urban households. Households with and without a disabled member have almost the same exclusion error.
+
+Differences in poverty rates do not fully explain the results for two groups.
+\begin{itemize}
+  \item \textbf{Rural households are selected too often.} The model selects 40\% of rural households although only 27\% are poor. This difference is 13 percentage points in rural areas, compared with only 2 percentage points in urban areas.
+  \item \textbf{Poor one-person households have high exclusion errors.} Among the groups analysed, one-person households are the only group whose selection rate is below its poverty rate. The model fails to select 58\% of poor one-person households, 23 percentage points more than for larger households (95\% confidence interval for the difference: 11 to 36 percentage points). Dietrich et al.~\cite{dietrich2024} also find that their models disadvantage smaller households.
+\end{itemize}
+
+The definition of eligibility affects the fairness results. When class 3 is also considered eligible, the exclusion error decreases to 22\% (Table~\ref{tab:fair3}). One-person households and households with heads aged 60 or over no longer have higher exclusion errors since most of their previously excluded households were classified as vulnerable. However, differences by sex (6 percentage points) and area (16 percentage points) remain.
+
+\medskip
+\noindent\textbf{Calibration.} At similar poverty scores, the observed poverty rates are comparable between male- and female-headed households, rural and urban households, and one-person and larger households. The average differences over five score bins are at most 2.5 percentage points and all confidence intervals include zero (Figure~\ref{fig:calibration}). However, the scores are not well calibrated as absolute probabilities. The mean predicted poverty score is 0.46 while only 22\% of households are poor. This overestimation is consistent with the use of balanced class weights.
+
+\medskip
+\noindent\textbf{Does removing gender-related features improve fairness?} The model does not directly use the household head's sex. However, 8 of its 88 features contain information about sex, with \var{edjefe} and \var{edjefa} being the main proxies. We retrained it without these features. Macro F1 remains similar to that of the full model (0.442) and the differences by sex in exclusion error and extreme-poverty recall remain largely unchanged. Only the small difference in inclusion error decreases, from 3.7 to 1.3 percentage points. An auxiliary model can still predict the household head's sex using the remaining 80 features, achieving an AUC of 0.83. Removing the identified gender-related features is therefore insufficient to eliminate the observed gender disparities. Similarly, removing the 15 household-size features does not clearly reduce the measured fairness gaps (Table~\ref{tab:blind}).
+
+\subsection{Stability and difficult cases}
+\label{sec:stability}
+
+The preceding results are based on a single training run. Since eligibility for aid should not depend on the choice of random seed, we evaluated the model across eight runs using four model seeds and five cross-validation fold seeds (the audited run is in both sets). We then examined which households were most vulnerable to prediction errors or changes across runs.
+
+\medskip
+\noindent\textbf{Groups.} The overall results are stable (Figure~\ref{fig:stability}). Macro F1 ranges from 0.434 to 0.447 while the exclusion error varies by 1.8 percentage points. The main differences by sex, age, area and household size have the same direction in all eight runs. This suggests that these disparities are not specific to a single random seed. Results are less stable for smaller groups. For example, exclusion error varies by 23 percentage points for households with 7 or more members. For each group, the variation across runs is smaller than the width of its bootstrap confidence interval. This suggests that limited sample size is a greater source of uncertainty than the choice of random seed.
+
+\medskip
+\noindent\textbf{Individual households.} Predictions are less stable at the individual level. Across the eight runs, 41\% of households receive a different poverty class in at least one run and 26\% change between selected and not selected. Among poor households, 39\% experience a change in selection status. For these households, the aid decision depends on the random seed. One-person households are among the most stable groups, suggesting that seed variability does not explain their high exclusion error.
+
+\medskip
+\noindent\textbf{Difficult cases.}
+\begin{itemize}
+  \item \textbf{Low confidence.} Among the 20\% of households with the lowest prediction confidence, accuracy is 35\% and selection status changes across runs for 63\%. Among the 20\% with the highest confidence, the corresponding figures are 93\% and 0.2\%. Prediction confidence could therefore help identify cases that require manual review.
+  \item \textbf{Errors relative to the eligibility threshold.} The model fails to select 246 poor households. Of these, 52\% are classified as vulnerable (class 3), just outside the eligibility threshold, while 48\% are classified as non-vulnerable (class 4). The model also selects 397 non-poor households, 65\% of which are actually non-vulnerable. Many errors therefore involve more than simply confusing classes close to the eligibility threshold.
+  \item \textbf{Conflicting labels.} In 85 households, the poverty labels differ across members. Of these households, 59\% are poor (classes 1 and 2) and the model's accuracy is lower than for households with consistent labels (45\% compared with 62\%). We cannot determine whether these errors arise from incorrect predictions or unreliable labels.
+  \item \textbf{Households without a head.} These households are not evaluated by the model and are assigned class 4 by default. This default disagrees with the recorded poverty class for 14 of the 15 such households in the training set.
+\end{itemize}
+
+\subsection{Explaining the predictions}
+\label{sec:explain}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.9\columnwidth,trim=0 0 0 42.5,clip]{fig_shap_class1.pdf}
+  \caption{SHAP values for class 1 (extreme poverty). Each dot is a household. Dots on the right raise the class 1 score and red means a high feature value.}
+  \label{fig:shap}
+\end{figure}
+
+We use SHAP to examine how individual features contribute to model predictions and errors. For each household, we compute SHAP values using the cross-validation model that generated its prediction. Figure~\ref{fig:shap} shows the SHAP values for the extreme-poverty class. Fewer phones per person, poor housing conditions, lower educational attainment and younger household members increase the model's score for this class. Figures~\ref{fig:shap2} and~\ref{fig:dependence} show class 2 and the top features in more detail.
+
+The author uses LightGBM's default feature importance measure to conclude that age-related features are the most important. This measure counts how often a feature is used to split a decision tree. In contrast, according to SHAP over all four classes, the highest schooling level within a household is the most important feature. Six of the ten most important features relate to education while only one relates to age. The ranking therefore depends on the feature importance measure used (Table~\ref{tab:importance}).
+
+We also use SHAP to examine which features may contribute to differences in predictions across groups (Table~\ref{tab:shapgaps}).
+\begin{itemize}
+  \item \textbf{Head's sex.} The value of \var{edjefe} is 0 for every female-headed household, which is also its value for a male head with no schooling. This encoding contributes towards extreme-poverty predictions for female-headed households regardless of the female head's actual schooling. Together, the eight gender-related features account for only 5.2\% of the total absolute SHAP values.
+  \item \textbf{Head's age.} Having older household members reduces the model's score for extreme poverty. Age-related features account for the largest part of the difference between households with younger and older heads. This may help explain why the model frequently fails to identify older households in poverty.
+  \item \textbf{Rural households.} Lower educational attainment, fewer assets and poorer housing conditions each make a small contribution to higher predicted poverty for rural households.
+  \item \textbf{One-person households.} Per-person features contribute to predictions that one-person households are less poor. For example, a single phone in a one-person household produces a high phones-per-capita value and an adult living alone has no dependants.
+\end{itemize}
+
+We used both SHAP and LIME to explain the predictions for three poor households that the model incorrectly classified as non-vulnerable (class 4, Figure~\ref{fig:households} and Table~\ref{tab:lime}). The features consistently identified by LIME mostly agree with the SHAP results. However, some of LIME's top features change with the random seed. These results suggest that explanations based on a single LIME run may not be reliable enough to communicate a decision to a family.
+
+% =====================================================================
+\section{Summary}
+\label{sec:summary}
+
+\subsection{Was the data appropriate?}
+
+We consider the dataset suitable for exploring poverty prediction but insufficient for making decisions about eligibility for aid. It contains observable characteristics of real households, such as housing conditions, assets and education, which an aid programme could verify. Only four columns contain missing values. However, the dataset has three main limitations.
+\begin{itemize}
+  \item \textbf{The extreme-poverty class is underrepresented.} The dataset contains only 222 extremely poor households. The features distinguish non-vulnerable households from the other classes relatively well but are less effective at distinguishing the three poorer classes.
+  \item \textbf{Some labels and features are unreliable.} Poverty labels differ across members of 85 households and these inconsistencies are concentrated among poorer households. The features \var{meaneduc} and \var{dependency} also contain invalid or undocumented values (Section~\ref{sec:quality}).
+  \item \textbf{Important information is missing.} The competition does not document how households were sampled, when the survey took place or which poverty classes qualify for aid.
+\end{itemize}
+
+\subsection{Is the system robust, accurate and fair?}
+
+\noindent\textbf{It is robust only at the aggregate level.} Overall macro F1 and the direction of the main group disparities remain consistent across eight training runs. However, individual decisions are less stable. The selection status of 39\% of poor households changes across runs when only the random seeds are varied.
+
+\medskip
+\noindent\textbf{It is not accurate enough to decide who gets aid.} The model does better than the baseline on macro F1 but worse on accuracy (61.0\% vs 65.7\%). The author's method gives a macro F1 of 0.45 but our fairer test gives about 0.42. The model misses 37\% of poor households and about half of the households it selects are not poor.
+
+\medskip
+\noindent\textbf{Fair: no.} Exclusion errors are higher for poor households with male or older heads and for those in urban areas. Poor one-person households have particularly high exclusion errors (58\%). Some of these differences follow the variation in poverty rates and poverty scores show similar calibration across the groups examined. However, the gaps for rural and one-person households are larger than the poverty rates explain. Removing the identified gender-related features does not eliminate disparities by sex.
+
+\medskip
+\noindent\textbf{Who would find these measures appropriate?} Macro F1 is appropriate for the competition's evaluation objective but it does not explicitly distinguish errors by their social consequences. Other stakeholders therefore need additional metrics to evaluate the system.
+\begin{itemize}
+  \item \textbf{Poor families:} exclusion error and the consistency of eligibility decisions are particularly important.
+  \item \textbf{The government and taxpayers:} inclusion error and the share of aid that goes to households that are not poor are the most relevant.
+  \item \textbf{Programme staff} need reliable probability estimates and confidence scores to identify cases that require manual review.
+\end{itemize}
+We prioritise exclusion error because we consider the harm caused by denying aid to a poor family greater than the cost of an additional payment by the programme.
+
+\subsection{Would we deploy it?}
+
+We would not deploy this system in the public sector or in industry. It misses too many poor households, some decisions depend on the random seed and households without a head are classified as non-vulnerable without an assessment. It has also never been compared with the existing PMT. If our recommendations are implemented and tested, it could help programme staff decide which households to visit first. A person should still make the final decision and families should be able to appeal. We would also not use it for credit or insurance decisions because it was not designed or tested for them.
+
+\subsection{What do we recommend?}
+
+Based on our audit, we recommend the following changes. We have not tested them so they should be evaluated before any deployment.
+\begin{itemize}
+  \item \textbf{Data collection.} Collect more data from extremely poor and one-person households and check conflicting labels with the families.
+  \item \textbf{Processing.} Replace \var{edjefe} and \var{edjefa} with one feature for the head's schooling. Correct \var{meaneduc} and send households without a head to manual review.
+  \item \textbf{Model.} Give a higher cost to missing a poor household and average several seeds to make individual decisions more stable.
+  \item \textbf{Validation.} Choose the features and training rounds using only the training folds and compare the model with the existing PMT.
+  \item \textbf{Monitoring.} Report exclusion and inclusion errors for every group and send low-confidence cases to manual review.
+\end{itemize}
+
+
+% ---------- References ----------
+{\footnotesize
+\begin{thebibliography}{9}
+\setlength{\itemsep}{1pt}
+\raggedright
+\bibitem{kaggle2018}
+Inter-American Development Bank.
+\newblock Costa Rican Household Poverty Level Prediction (competition and data).
+\newblock Kaggle, 2018.
+\newblock \url{https://www.kaggle.com/c/costa-rican-household-poverty-prediction/data}.
+
+\bibitem{koehrsen2018}
+W.~Koehrsen.
+\newblock A complete introduction and walkthrough.
+\newblock Kaggle notebook, Costa Rican Household Poverty Level Prediction, 2018.
+\newblock \url{https://www.kaggle.com/code/willkoehrsen/a-complete-introduction-and-walkthrough}.
+
+\bibitem{dietrich2024}
+S.~Dietrich, D.~Malerba, and F.~Gassmann.
+\newblock Predicting social assistance beneficiaries: On the social welfare damage of data biases.
+\newblock \emph{Data \& Policy}, 6:e3, 2024.
+\newblock \url{https://doi.org/10.1017/dap.2023.38}.
+
+\bibitem{goodman2025}
+S.~Goodman, K.~Nolan, R.~Sayers, A.~BenYishay, J.~Hall, M.~Z.~Dome, and E.~Selormey.
+\newblock Equitable AI: Exploring the role of gender in poverty estimation models using geospatial data.
+\newblock \emph{PLOS ONE}, 20(9):e0332193, 2025.
+\newblock \url{https://doi.org/10.1371/journal.pone.0332193}.
+
+\bibitem{chouldechova2017}
+A.~Chouldechova.
+\newblock Fair prediction with disparate impact: A study of bias in recidivism prediction instruments.
+\newblock \emph{Big Data}, 5(2):153--163, 2017.
+\newblock \url{https://doi.org/10.1089/big.2016.0047}.
+\end{thebibliography}
+}
+
+% =====================================================================
+\onecolumn
+\begin{center}
+  {\LARGE\bfseries Appendix}
+\end{center}
+\appendix
+\section{Feature profile}
+\label{app:profile}
+
+This appendix profiles every column in the training data. The \emph{Level} column identifies whether a feature describes an individual or a household, based on the author's variable lists. The \emph{Type} column describes the feature's values after the yes/no mapping. Missing-value rates are reported as the percentage of rows with no recorded value.
+
+\input{appendix_feature_profile}
+
+\begin{figure}[!ht]
+\begin{minipage}[t]{0.48\textwidth}
+  \centering
+  \includegraphics[width=\linewidth]{fig_missing_by_target.pdf}
+  \caption{Share of missing values in each poverty class (training set). Poorer households have missing rent and tablet values more often.}
+  \label{fig:missing}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.48\textwidth}
+  \centering
+  \includegraphics[width=\linewidth]{fig_assets_by_target.pdf}
+  \caption{Share of households in each poverty class that have each asset or housing feature (household heads in the training set).}
+  \label{fig:assets}
+\end{minipage}
+\end{figure}
+
+
+\section{Reproduction of the ADS}
+\label{app:repro}
+
+Our notebook, \var{will\_solution\_reproduced.ipynb}, reproduces the author's original notebook with changes limited to library compatibility fixes and random seed settings. We added random seeds to improve reproducibility because the original notebook did not specify them consistently.
+
+{\small
+\renewcommand{\arraystretch}{1.1}
+\begin{longtable}{|l|>{\raggedright\arraybackslash}p{15.2cm}|}
+  \caption{Fixes for code that raised an error on current libraries (FIX) and seeds added for deterministic output (SEED).}\label{tab:repro}\\
+  \hline
+  \textbf{Fix / seed} & \textbf{Change} \\ \hline
+  \endfirsthead
+  \hline
+  \textbf{Fix / seed} & \textbf{Change} \\ \hline
+  \endhead
+  FIX-01 & Data path \var{../input/} (exists only on Kaggle) changed to \var{train.csv} and \var{test.csv} in the Colab folder. \\ \hline
+  FIX-02 & \var{DataFrame.append} replaced by \var{pd.concat} with the same arguments (removed in pandas 2.0). \\ \hline
+  FIX-03 & \var{sns.regplot} called with keyword \var{x} and \var{y} instead of positional arguments. \\ \hline
+  FIX-04 & \var{sklearn.preprocessing.Imputer} replaced by \var{sklearn.impute.SimpleImputer}, which behaves the same column-wise. \\ \hline
+  FIX-05 & Rename keys updated to \var{count} and \var{proportion}, the column names \var{value\_counts} uses since pandas 2.0. \\ \hline
+  FIX-06 & Seaborn plots called with keyword \var{x} and \var{y}, and \var{size} renamed to \var{height} (seaborn 0.12). \\ \hline
+  FIX-07 & \var{df.corr()} changed to \var{df.corr(numeric\_only=True)}. Older pandas dropped text columns silently. \\ \hline
+  FIX-08 & \var{Id} and \var{rez\_esc-missing} dropped before the household aggregation. pandas 0.23 skipped them silently and this reproduces the author's 228 columns exactly (226 features, \var{idhogar} and \var{Target}). \\ \hline
+  FIX-09 & RFECV \var{grid\_scores\_} replaced by \var{cv\_results\_['mean\_test\_score']} (removed in scikit-learn 1.2). \\ \hline
+  FIX-10 & \var{plt.cm.get\_cmap} replaced by \var{plt.get\_cmap} (removed in matplotlib 3.9). \\ \hline
+  FIX-11 & Unused \var{figsize} argument removed from \var{sns.violinplot}. It never had an effect. \\ \hline
+  FIX-12 & \var{plt.annotate(s=...)} changed to \var{text=...} (matplotlib 3.3). \\ \hline
+  FIX-14 & \var{int(array)} changed to \var{int(array[0])} for NumPy 2. The array always has one element. \\ \hline
+  FIX-15 & Histogram argument \var{normed} changed to \var{density} (matplotlib 3.1). \\ \hline
+  SEED-01 & \var{np.random.seed(10)}, the global NumPy seed used by seaborn and other helpers. \\ \hline
+  SEED-02 & \var{StratifiedKFold(shuffle=True, random\_state=10)} in \var{model\_gbm}. It was shuffled with no seed, so every GBM score and submission changed between runs. \\ \hline
+  SEED-03 & The same cross-validation fold seed set in \var{objective} for every hyperparameter search trial. \\ \hline
+  SEED-04 & The example draw from the search space. \\ \hline
+  SEED-05 & A seed for the Hyperopt \var{fmin} search, which reproduces the selection of the 100 hyperparameter configurations tested. \\ \hline
+  SEED-06 & \var{LinearSVC}. \\ \hline
+  SEED-07 & \var{MLPClassifier}. \\ \hline
+  SEED-08 & \var{UMAP}, \var{PCA}, \var{FastICA} and \var{TSNE}, whose outputs become features. \\ \hline
+  SEED-09 & The random forest whose trees are drawn. \\ \hline
+\end{longtable}
+}
+
+\section{Validation scores by fold}
+\label{app:folds}
+
+\begin{center}
+\small
+\begin{tabular}{crrrrr}
+  \hline
+  Fold & Best round & Reported score & Final model & Retrained to best round & Features kept inside fold \\ \hline
+  1 & 116 & 0.440 & 0.430 & 0.440 & 195 \\
+  2 & 49 & 0.459 & 0.445 & 0.459 & 64 \\
+  3 & 90 & 0.513 & 0.500 & 0.513 & 34 \\
+  4 & 48 & 0.418 & 0.391 & 0.418 & 29 \\
+  5 & 211 & 0.451 & 0.451 & 0.451 & 59 \\
+  6 & 120 & 0.401 & 0.402 & 0.401 & 217 \\
+  7 & 32 & 0.444 & 0.437 & 0.444 & 33 \\
+  8 & 100 & 0.496 & 0.472 & 0.496 & 170 \\
+  9 & 47 & 0.445 & 0.439 & 0.445 & 81 \\
+  10 & 34 & 0.461 & 0.435 & 0.461 & 190 \\ \hline
+  Mean & 85 & 0.453 & 0.440 & 0.453 & 107 \\ \hline
+\end{tabular}
+\end{center}
+
+The table reports macro F1 for each validation fold. The reported score is the highest value reached during training while the final-model score is obtained from the model used to make predictions. The last column shows the number of features selected by RFECV when feature selection is restricted to the training households of that fold.
+
+\section{Additional results for the outcomes}
+\label{app:outcomes}
+
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=0.48\textwidth]{fig_confusion_by_group.pdf}
+  \caption{Confusion matrices by head's sex and area.}
+  \label{fig:confusion}
+\end{figure}
+
+\begin{table}[!ht]
+  \centering
+  \small
+  \caption{Fairness metrics of every group in \% with 95\% intervals in brackets (poor = classes 1 and 2).}
+  \label{tab:fairall}
+  \vspace{4pt}
+  \begin{tabular}{lrrrrrr}
+    \hline
+    Group & Households & Poor & Selected & Exclusion error & Inclusion error & Selected but not poor \\ \hline
+    All households & 2,973 & 22.3 & 27.4 & 37 [33, 41] & 17 [16, 19] & 49 [45, 52] \\
+    \hline
+    Female head & 1,163 & 26.9 & 33.3 & 29 [24, 34] & 20 [17, 22] & 43 [38, 48] \\
+    Male head & 1,810 & 19.4 & 23.6 & 44 [39, 49] & 16 [14, 18] & 54 [49, 59] \\
+    \hline
+    Head aged under 30 & 259 & 27.4 & 38.6 & 20 [11, 29] & 23 [17, 29] & 43 [33, 52] \\
+    Head aged 30-44 & 853 & 25.0 & 31.9 & 31 [24, 37] & 19 [16, 22] & 46 [40, 52] \\
+    Head aged 45-59 & 989 & 18.7 & 22.8 & 42 [35, 49] & 15 [12, 17] & 52 [45, 58] \\
+    Head aged 60 or over & 872 & 22.4 & 25.0 & 46 [39, 53] & 17 [14, 19] & 52 [45, 58] \\
+    \hline
+    Rural & 845 & 27.0 & 40.1 & 29 [23, 35] & 29 [25, 32] & 52 [47, 57] \\
+    Urban & 2,128 & 20.5 & 22.4 & 42 [37, 46] & 13 [11, 15] & 46 [42, 51] \\
+    \hline
+    Central & 1,757 & 16.9 & 19.0 & 46 [40, 52] & 12 [10, 13] & 52 [46, 57] \\
+    Chorotega & 269 & 24.9 & 30.9 & 28 [18, 40] & 17 [13, 23] & 42 [32, 53] \\
+    Pacifico Central & 196 & 33.2 & 42.3 & 38 [27, 51] & 33 [25, 41] & 52 [41, 62] \\
+    Brunca & 246 & 32.9 & 39.4 & 36 [25, 47] & 27 [20, 34] & 46 [36, 56] \\
+    Huetar Atlantica & 275 & 31.3 & 42.5 & 24 [16, 34] & 28 [21, 34] & 44 [35, 53] \\
+    Huetar Norte & 230 & 29.6 & 43.9 & 24 [14, 34] & 30 [23, 37] & 49 [39, 58] \\
+    \hline
+    1 member & 386 & 17.9 & 16.6 & 58 [46, 69] & 11 [8, 14] & 55 [42, 66] \\
+    2 members & 682 & 20.2 & 26.1 & 38 [30, 47] & 17 [14, 20] & 52 [45, 60] \\
+    3-4 members & 1,365 & 21.0 & 26.1 & 36 [31, 42] & 16 [14, 18] & 49 [44, 54] \\
+    5-6 members & 453 & 30.9 & 40.0 & 29 [21, 36] & 26 [21, 31] & 45 [37, 52] \\
+    7+ members & 87 & 35.6 & 41.4 & 29 [14, 46] & 25 [14, 37] & 39 [23, 55] \\
+    \hline
+    Disabled member & 465 & 33.1 & 36.8 & 36 [28, 44] & 23 [18, 28] & 42 [35, 50] \\
+    No disabled member & 2,508 & 20.3 & 25.7 & 37 [33, 42] & 16 [15, 18] & 50 [47, 54] \\
+    \hline
+    Female / Rural & 264 & 34.5 & 49.2 & 19 [11, 27] & 32 [26, 40] & 43 [35, 52] \\
+    Female / Urban & 899 & 24.7 & 28.6 & 34 [28, 40] & 16 [14, 19] & 43 [37, 49] \\
+    Male / Rural & 581 & 23.6 & 36.0 & 35 [27, 43] & 27 [23, 31] & 57 [51, 64] \\
+    Male / Urban & 1,229 & 17.4 & 17.8 & 50 [43, 56] & 11 [9, 13] & 51 [44, 57] \\
+    \hline
+  \end{tabular}
+\end{table}
+
+\begin{table}[!ht]
+  \centering
+  \small
+  \caption{Fairness metrics when class 3 is also counted as poor, in \% with 95\% intervals in brackets.}
+  \label{tab:fair3}
+  \vspace{4pt}
+  \begin{tabular}{lrrrrrr}
+    \hline
+    Group & Households & Poor & Selected & Exclusion error & Inclusion error & Selected but not poor \\ \hline
+    All households & 2,973 & 34.3 & 43.8 & 22 [20, 25] & 26 [24, 28] & 39 [36, 42] \\
+    \hline
+    Female head & 1,163 & 38.3 & 48.0 & 19 [15, 22] & 27 [24, 31] & 35 [31, 39] \\
+    Male head & 1,810 & 31.7 & 41.2 & 25 [21, 28] & 25 [23, 28] & 42 [39, 45] \\
+    \hline
+    Head aged under 30 & 259 & 36.7 & 47.9 & 15 [8, 22] & 26 [20, 33] & 35 [26, 43] \\
+    Head aged 30-44 & 853 & 37.6 & 45.5 & 20 [16, 25] & 25 [21, 29] & 34 [29, 39] \\
+    Head aged 45-59 & 989 & 28.8 & 35.0 & 31 [25, 36] & 21 [18, 24] & 43 [37, 48] \\
+    Head aged 60 or over & 872 & 36.5 & 51.0 & 19 [15, 23] & 34 [30, 38] & 42 [37, 47] \\
+    \hline
+    Rural & 845 & 41.8 & 60.8 & 12 [9, 15] & 41 [37, 46] & 39 [35, 44] \\
+    Urban & 2,128 & 31.3 & 37.1 & 28 [24, 31] & 21 [19, 23] & 39 [36, 42] \\
+    \hline
+    1 member & 386 & 32.6 & 45.1 & 22 [15, 29] & 29 [24, 35] & 44 [36, 51] \\
+    2 members & 682 & 29.0 & 38.0 & 22 [16, 29] & 22 [18, 25] & 41 [34, 47] \\
+    3-4 members & 1,365 & 32.2 & 40.1 & 26 [22, 30] & 24 [21, 27] & 40 [36, 45] \\
+    5-6 members & 453 & 45.9 & 57.0 & 18 [13, 23] & 36 [30, 42] & 34 [28, 40] \\
+    7+ members & 87 & 54.0 & 74.7 & 6 [0, 14] & 52 [37, 69] & 32 [21, 44] \\
+    \hline
+  \end{tabular}
+\end{table}
+
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=0.85\textwidth]{fig_calibration_by_group.pdf}
+  \caption{Share of poor households against the mean poverty score in five equal-sized bins (95\% intervals). The dotted line is perfect calibration.}
+  \label{fig:calibration}
+\end{figure}
+
+\begin{table}[!ht]
+  \centering
+  \small
+  \caption{Comparison of the full model with models that exclude gender-related (gender-blind) or household-size (size-blind) features. The seed range is based on four random model seeds of the full model. Changes are measured relative to the full model, with 95\% confidence intervals in brackets. F $-$ M denotes the difference between female-headed and male-headed households.}
+  \label{tab:blind}
+  \vspace{4pt}
+  \begin{tabular}{lrrrr}
+    \hline
+    & Full model & Seed range & Gender-blind, change & Size-blind, change \\ \hline
+    Macro F1 & 0.440 & 0.434 to 0.446 & $+0.002$ [$-0.013$, $+0.018$] & $-0.011$ [$-0.029$, $+0.006$] \\
+    Recall of extreme poverty, F $-$ M & 0.302 & 0.256 to 0.342 & $-0.019$ [$-0.122$, $+0.086$] & $-0.042$ [$-0.160$, $+0.072$] \\
+    Exclusion error, F $-$ M & $-0.145$ & $-0.184$ to $-0.135$ & $-0.001$ [$-0.053$, $+0.051$] & $-0.037$ [$-0.092$, $+0.023$] \\
+    Inclusion error, F $-$ M & 0.037 & 0.027 to 0.040 & $-0.024$ [$-0.046$, $-0.001$] & $+0.005$ [$-0.020$, $+0.030$] \\
+    Exclusion error, 1 $-$ 2+ members & 0.233 & 0.212 to 0.241 & $-0.022$ [$-0.109$, $+0.062$] & $-0.022$ [$-0.109$, $+0.065$] \\
+    Exclusion error, rural $-$ urban & $-0.130$ & $-0.130$ to $-0.096$ & $+0.007$ [$-0.045$, $+0.057$] & $-0.003$ [$-0.061$, $+0.058$] \\ \hline
+  \end{tabular}
+\end{table}
+
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=0.85\textwidth]{fig_stability_across_runs.pdf}
+  \caption{Macro F1 and exclusion error for each group across eight runs. Blue represents the audited run and grey represents the seven additional runs.}
+  \label{fig:stability}
+\end{figure}
+
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=0.5\textwidth,trim=0 0 0 42.5,clip]{fig_shap_class2.pdf}
+  \caption{SHAP values for class 2 (moderate poverty).}
+  \label{fig:shap2}
+\end{figure}
+
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=0.85\textwidth]{fig_shap_dependence.pdf}
+  \caption{SHAP values for class 1 against the original values of its three most important features.}
+  \label{fig:dependence}
+\end{figure}
+
+\begin{table}[!ht]
+  \centering
+  \small
+  \caption{Ten most important features by split count (the measure the author uses), gain and mean absolute SHAP value over the four classes.}
+  \label{tab:importance}
+  \vspace{4pt}
+  \begin{tabular}{rlll}
+    \hline
+    Rank & Split count & Gain & Mean absolute SHAP value \\ \hline
+    1 & \var{age-sum} & \var{escolari-max} & \var{escolari-max} \\
+    2 & \var{age-std} & \var{age-sum} & \var{dependency} \\
+    3 & \var{age-min} & \var{age-min} & \var{phones-per-capita} \\
+    4 & \var{age-max} & \var{phones-per-capita} & \var{escolari-min} \\
+    5 & \var{meaneduc} & \var{meaneduc} & \var{meaneduc} \\
+    6 & \var{escolari/age-sum} & \var{age-max} & \var{walls+roof+floor} \\
+    7 & \var{escolari/age-std} & \var{age-std} & \var{age-min} \\
+    8 & \var{escolari-std} & \var{escolari/age-sum} & \var{inst-max} \\
+    9 & \var{phones-per-capita} & \var{dependency} & \var{escolari-sum} \\
+    10 & \var{escolari/age-min} & \var{escolari/age-std} & \var{escolari/age-sum} \\
+    \hline
+  \end{tabular}
+\end{table}
+
+\begin{table}[!ht]
+  \centering
+  \footnotesize
+  \caption{Features behind the gaps between groups. Values are mean SHAP values in each group and each block shows the eight features with the largest difference. The push towards poverty is the sum of the SHAP values for classes 1 and 2.}
+  \label{tab:shapgaps}
+  \vspace{4pt}
+  \begin{minipage}[t]{0.48\textwidth}
+    \centering
+    \textbf{Head's sex: extremely poor households, score of class 1}\\[3pt]
+    \begin{tabular}{lrrr}
+      \hline
+      Feature & Female & Male & Diff. \\ \hline
+      \var{edjefe} & 0.020 & $-$0.003 & 0.024 \\
+      \var{age-sum} & 0.015 & $-$0.002 & 0.017 \\
+      \var{age-min} & 0.014 & $-$0.000 & 0.014 \\
+      \var{parentesco2-std} & 0.010 & $-$0.004 & 0.014 \\
+      \var{age-max} & 0.007 & 0.000 & 0.007 \\
+      \var{phones-per-capita} & 0.016 & 0.009 & 0.007 \\
+      \var{walls+roof+floor} & 0.017 & 0.010 & 0.007 \\
+      \var{estadocivil5-sum} & 0.005 & $-$0.001 & 0.006 \\
+      \hline
+      \multicolumn{3}{l}{All 88 features} & 0.134 \\ \hline
+    \end{tabular}
+  \end{minipage}\hfill
+  \begin{minipage}[t]{0.48\textwidth}
+    \centering
+    \textbf{Head's age: extremely poor households, score of class 1}\\[3pt]
+    \begin{tabular}{lrrr}
+      \hline
+      Feature & Under 30 & 60 or over & Diff. \\ \hline
+      \var{age-sum} & 0.044 & $-$0.010 & 0.054 \\
+      \var{age-min} & 0.025 & $-$0.007 & 0.033 \\
+      \var{age-max} & 0.017 & $-$0.011 & 0.029 \\
+      \var{walls+roof+floor} & 0.024 & 0.008 & 0.017 \\
+      \var{escolari-sum} & 0.023 & 0.009 & 0.013 \\
+      \var{r4t1} & 0.011 & $-$0.001 & 0.012 \\
+      \var{edjefe} & 0.017 & 0.006 & 0.011 \\
+      \var{phones-per-capita} & 0.021 & 0.010 & 0.011 \\
+      \hline
+      \multicolumn{3}{l}{All 88 features} & 0.266 \\ \hline
+    \end{tabular}
+  \end{minipage}
+  \\[10pt]
+  \begin{minipage}[t]{0.48\textwidth}
+    \centering
+    \textbf{Area: households that are not poor, push towards poverty}\\[3pt]
+    \begin{tabular}{lrrr}
+      \hline
+      Feature & Rural & Urban & Diff. \\ \hline
+      \var{escolari-max} & 0.002 & $-$0.007 & 0.010 \\
+      \var{escolari-sum} & 0.002 & $-$0.007 & 0.009 \\
+      \var{bonus} & 0.003 & $-$0.003 & 0.006 \\
+      \var{walls+roof+floor} & 0.001 & $-$0.005 & 0.006 \\
+      \var{escolari/age-min} & 0.002 & $-$0.003 & 0.006 \\
+      \var{paredblolad} & 0.002 & $-$0.004 & 0.006 \\
+      \var{meaneduc} & 0.003 & $-$0.002 & 0.006 \\
+      \var{inst-max} & 0.001 & $-$0.004 & 0.005 \\
+      \hline
+      \multicolumn{3}{l}{All 88 features} & 0.109 \\ \hline
+    \end{tabular}
+  \end{minipage}\hfill
+  \begin{minipage}[t]{0.48\textwidth}
+    \centering
+    \textbf{Household size: poor households, push towards poverty}\\[3pt]
+    \begin{tabular}{lrrr}
+      \hline
+      Feature & 1 member & 2+ members & Diff. \\ \hline
+      \var{phones-per-capita} & $-$0.002 & 0.019 & $-$0.020 \\
+      \var{escolari-sum} & 0.025 & 0.008 & 0.018 \\
+      \var{age-min} & $-$0.010 & 0.005 & $-$0.016 \\
+      \var{age-sum} & 0.016 & 0.001 & 0.015 \\
+      \var{dependency} & $-$0.003 & 0.011 & $-$0.015 \\
+      \var{escolari-min} & $-$0.007 & 0.006 & $-$0.013 \\
+      \var{rooms-per-capita} & $-$0.007 & 0.006 & $-$0.013 \\
+      \var{escolari/age-range\_} & $-$0.009 & 0.003 & $-$0.012 \\
+      \hline
+      \multicolumn{3}{l}{All 88 features} & $-$0.118 \\ \hline
+    \end{tabular}
+  \end{minipage}
+\end{table}
+
+\begin{figure}[!ht]
+  \centering
+  \small
+  A: extremely poor, male head (true class 1)\\[2pt]
+  \includegraphics[width=0.46\textwidth]{fig_shap_household_a.png}\\[6pt]
+  B: extremely poor, head aged 60 or over (true class 1)\\[2pt]
+  \includegraphics[width=0.46\textwidth]{fig_shap_household_b.png}\\[6pt]
+  C: moderately poor, one member (true class 2)\\[2pt]
+  \includegraphics[width=0.46\textwidth]{fig_shap_household_c.png}
+  \caption{SHAP values of the three poor households from Table~\ref{tab:lime} for the score of their true class. Red features raise this score and blue ones lower it. The grey numbers are the feature values of the household.}
+  \label{fig:households}
+\end{figure}
+
+\begin{table}[!ht]
+  \centering
+  \small
+  \caption{Three poor households incorrectly classified as non-vulnerable (class 4). The last column reports the number of distinct features that appear among LIME's five most important features across five random seeds.}
+  \label{tab:lime}
+  \vspace{4pt}
+  \begin{tabular}{p{4.6cm}p{5cm}p{4.6cm}r}
+    \hline
+    Household & SHAP top 5 & In LIME's top 5 for all seeds & LIME features \\ \hline
+    \raggedright A: extremely poor, male head & \raggedright \var{age-sum}, \var{edjefe}, \var{escolari-sum}, \var{phones-per-capita}, \var{pisocemento} & \raggedright \var{age-sum}, \var{escolari-sum}, \var{phones-per-capita} & 8 \\ 
+    \raggedright B: extremely poor, head aged 60 or over & \raggedright \var{age-min}, \var{edjefe}, \var{phones-per-capita}, \var{roof}, \var{walls+roof+floor} & \raggedright \var{edjefe}, \var{phones-per-capita}, \var{walls+roof+floor} & 7 \\ 
+    \raggedright C: moderately poor, one member & \raggedright \var{bonus}, \var{dependency}, \var{escolari-max}, \var{escolari/age-min}, \var{rooms-per-capita} & \raggedright \var{dependency}, \var{escolari-min}, \var{escolari/age-min} & 7 \\
+    \hline
+  \end{tabular}
+\end{table}
+
+\clearpage
+\section{AI Disclaimer}
+\label{app:ai}
+We used Claude to help reproduce the original author's 2018 code by resolving library compatibility issues. We also used it to assist with coding tasks such as debugging our data profiling code, suggesting profiling and fairness checks, structuring our Colab notebook into sections and organizing the final report in LaTeX. It also helped format tables and charts because the original Jupyter Notebook figures were too large for the report. We tested all code ourselves, and all observations, analyses, and conclusions are our own.
+
+\end{document}
