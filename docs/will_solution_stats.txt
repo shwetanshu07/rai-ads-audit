@@ -1,6 +1,0 @@
-# Just keeping a record of the stats on this post
-Views = 79709
-Upvotes = 910
-Comments = 67
-Private Score = 0.42736
-Best Score = 0.42789 V21
